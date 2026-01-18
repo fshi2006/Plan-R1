@@ -23,7 +23,8 @@ class MapEncoder(nn.Module):
         self.num_hops = num_hops
         self.num_heads = num_heads
         self.dropout = dropout
-
+        
+        # 类型索引映射为 hidden_dim 维的向量。
         self._polygon_types = ['LANE', 'CROSSWALK', 'DRIVABLE_AREA_SEGMENT','STATIC_OBJECT']
         self._polygon_embs = nn.Embedding(len(self._polygon_types), hidden_dim)
         # self._polyline_types = ['CENTERLINE', 'BOUNDARY']
@@ -36,7 +37,10 @@ class MapEncoder(nn.Module):
         self.l_emb_layer = TwoLayerMLP(input_dim=1, hidden_dim=hidden_dim, output_dim=hidden_dim)
         self.g_emb_layer = TwoLayerMLP(input_dim=2 , hidden_dim=hidden_dim, output_dim=hidden_dim)
 
+        # 用于编码 Polyline 到 Polygon 的边的特征（几何关系）。
+        # 输入维度 5 (距离, cos, sin, cos_heading, sin_heading)。
         self.l2g_emb_layer = TwoLayerMLP(input_dim=5, hidden_dim=hidden_dim, output_dim=hidden_dim)
+        # 用于编码 Polygon 到 Polygon 的边的特征。输入维度 8 (包含几何特征 + 边类型 + 跳数)。
         self.g2g_emb_layer = TwoLayerMLP(input_dim=8, hidden_dim=hidden_dim, output_dim=hidden_dim)
         self._g2g_edge_types = ['LEFT', 'RIGHT', 'INCOMING', 'OUTGOING']
 
@@ -46,7 +50,20 @@ class MapEncoder(nn.Module):
         self.apply(init_weights)
 
     def forward(self, data: Batch) -> torch.Tensor:
+        # 在 PyTorch Geometric 中，Batching 采用的是 “大图拼接（Disjoint Union）” 的策略。
+        # 1. (m1,...,mb) 和 (M1,...,Mb)是一种表示 “变长序列拼接” 的数学符号。
+        # b: 代表 Batch Size（例如 Batch Size = 4，就有 4 个场景）。
+        # m: 代表 Polyline（中心线/车道线片段） 的数量。
+        # m1: 第 1 个场景里的 Polyline 数量。
+        # m2: 第 2 个场景里的 Polyline 数量。
+        # M: 代表 Polygon（地图多边形/区域） 的数量。
+        # M1: 第 1 个场景里的 Polygon 数量。
+        # 在代码中，找不到常见的 [B, N, C] 这种维度。
+        # PyG 为了高效处理不规则的图数据（因为每个地图里的车道数都不一样，没法对齐 Padding），它把所有的小图拼成了一个超级大图。
+
         # embedding
+        # l_length: 获取所有 polyline 的长度。
+        # l_embs: 将长度通过 MLP 映射为高维特征向量。维度为 [总polyline数量, D]。   
         l_length = data['polyline']['length']
         l_embs = self.l_emb_layer(input=l_length.unsqueeze(-1))        #[(m1,...,mb),D]
         # l_embs = l_embs + self._polyline_embs.weight[data['polyline']['type'].long()]        #[(m1,...,mb),D]
@@ -58,6 +75,7 @@ class MapEncoder(nn.Module):
 
         # edge
         # l2g
+        # 计算 Polyline（中心线片段）和 Polygon（车道区域）之间的几何关系。
         l2g_position_l = data['polyline']['position']                     #[(m1,...,mb),2]
         l2g_heading_l = data['polyline']['heading']                       #[(m1,...,mb)]
         l2g_position_g = data['polygon']['position']                      #[(M1,...,Mb),2]
